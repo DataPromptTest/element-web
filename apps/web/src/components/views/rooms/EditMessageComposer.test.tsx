@@ -13,7 +13,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "test-utils-rtl";
 import userEvent from "@testing-library/user-event";
 import { Room } from "matrix-js-sdk/src/matrix";
-import { type ReplacementEvent, type RoomMessageEventContent } from "matrix-js-sdk/src/types";
+import {
+    type ReplacementEvent,
+    type RoomMessageEventContent,
+    type RoomMessageTextEventContent,
+} from "matrix-js-sdk/src/types";
 import {
     getMockClientWithEventEmitter,
     getRoomContext,
@@ -36,6 +40,9 @@ import { ScopedRoomContextProvider } from "../../../contexts/ScopedRoomContext.t
 import type { RoomContextType } from "../../../contexts/RoomContext.ts";
 import { SDKContext } from "../../../contexts/SDKContext.ts";
 import { SDKContextClass } from "../../../contexts/SDKContextClass.ts";
+
+// An edit whose fallback body is text, with the replacement content under m.new_content.
+type SentEdit = RoomMessageTextEventContent & { "m.new_content": RoomMessageTextEventContent };
 
 describe("<EditMessageComposer/>", () => {
     const userId = "@alice:server.org";
@@ -156,6 +163,39 @@ describe("<EditMessageComposer/>", () => {
         await waitFor(() =>
             expect(mockClient.sendMessage).toHaveBeenCalledWith(editedEvent.getRoomId()!, null, expectedBody),
         );
+    });
+
+    it("should use the /html command result for the fallback body of an edit", async () => {
+        const editState = new EditorStateTransfer(editedEvent);
+        getComponent(editState);
+        await editText("/html test, <em>meow!</em>", true);
+
+        fireEvent.click(screen.getByText("Save"));
+
+        await waitFor(() => expect(mockClient.sendMessage).toHaveBeenCalled());
+        const sent = mockClient.sendMessage.mock.calls[0][2] as SentEdit;
+        const newContent = sent["m.new_content"];
+        expect(newContent.formatted_body).toContain("<em>meow!</em>");
+        expect(newContent.body).not.toContain("/html");
+        expect(sent.body).toBe(`* ${newContent.body}`);
+        expect(sent.format).toBe(newContent.format);
+        expect(sent.formatted_body).toBe(`* ${newContent.formatted_body}`);
+    });
+
+    it("should not keep stale HTML in the fallback body of an edit with the /plain command", async () => {
+        const editState = new EditorStateTransfer(editedEvent);
+        getComponent(editState);
+        await editText("/plain <em>not html</em>", true);
+
+        fireEvent.click(screen.getByText("Save"));
+
+        await waitFor(() => expect(mockClient.sendMessage).toHaveBeenCalled());
+        const sent = mockClient.sendMessage.mock.calls[0][2] as SentEdit;
+        const newContent = sent["m.new_content"];
+        expect(newContent.body).not.toContain("/plain");
+        expect(sent.body).toBe(`* ${newContent.body}`);
+        expect(sent).not.toHaveProperty("format");
+        expect(sent).not.toHaveProperty("formatted_body");
     });
 
     it("should throw when room for message is not found", () => {
